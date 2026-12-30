@@ -41,16 +41,32 @@ pub struct Found {
     cloud_only: bool,
 }
 
+impl Found {
+    /// Enough to recognise a copied file without reading it.
+    fn look(&self) -> (String, u64) {
+        (self.path.file_name().unwrap_or_default().to_string_lossy().to_lowercase(), self.size)
+    }
+}
+
 pub struct Scan {
     pub files: Vec<Found>,
     /// Folder path -> album name. Files directly in a watched folder have no album.
     pub names: BTreeMap<String, String>,
+    /// How many folders are copies that share the album of the original.
+    pub copies: usize,
     /// False if something could not be listed. Then nothing may be treated as moved or gone.
     pub complete: bool,
 }
 
+impl Scan {
+    /// Files directly in a watched folder.
+    pub fn without_album(&self) -> usize {
+        self.files.iter().filter(|f| !self.names.contains_key(&f.folder)).count()
+    }
+}
+
 pub fn scan(sources: &[Source], store: Option<&Store>) -> Result<Scan> {
-    let mut out = Scan { files: Vec::new(), names: BTreeMap::new(), complete: true };
+    let mut out = Scan { files: Vec::new(), names: BTreeMap::new(), copies: 0, complete: true };
     let mut seen = HashSet::new();
     for source in sources {
         // A missing root is an unplugged disk, not a deleted collection.
@@ -84,18 +100,55 @@ pub fn scan(sources: &[Source], store: Option<&Store>) -> Result<Scan> {
             out.files.push(Found { path, folder, size: meta.len(), mtime, cloud_only: is_cloud_only(&meta) });
         }
     }
+    share_with_copies(&mut out);
     Ok(out)
 }
 
-/// Album name -> number of files, for showing before anything is created.
-pub fn preview(scan: &Scan) -> BTreeMap<&str, usize> {
-    let mut counts = BTreeMap::new();
-    for f in &scan.files {
-        if let Some(name) = scan.names.get(&f.folder) {
-            *counts.entry(name.as_str()).or_default() += 1;
+/// "Backup/Oslo trip" next to "Oslo trip" is a copy, not another event: it gets the same album name.
+/// A copy has the same folder name, and more than half of the smaller one's files are in the other,
+/// so it stays a copy when a few photos are later added or deleted on one side.
+/// The folder nearest the top is the original.
+fn share_with_copies(scan: &mut Scan) {
+    let mut contents: BTreeMap<&str, HashSet<(String, u64)>> = BTreeMap::new();
+    for f in scan.files.iter().filter(|f| scan.names.contains_key(&f.folder)) {
+        contents.entry(&f.folder).or_default().insert(f.look());
+    }
+    let mut folders: Vec<_> = contents.keys().copied().collect();
+    folders.sort_by_key(|f| rank(f));
+    let mut originals: HashMap<String, Vec<&str>> = HashMap::new(); // by folder name
+    for folder in folders {
+        let last: String = Path::new(folder).file_name().unwrap_or_default().to_string_lossy().to_lowercase().nfc().collect();
+        let here = &contents[folder];
+        let same_name = originals.entry(last).or_default();
+        let original = same_name.iter().find(|o| {
+            let there = &contents[**o];
+            here.intersection(there).count() * 2 > here.len().min(there.len())
+        });
+        match original {
+            Some(o) => {
+                let name = scan.names[*o].clone();
+                scan.names.insert(folder.into(), name);
+                scan.copies += 1;
+            }
+            None => same_name.push(folder),
         }
     }
-    counts
+}
+
+/// Lowest is nearest the top.
+fn rank(folder: &str) -> (usize, &str) {
+    (Path::new(folder).components().count(), folder)
+}
+
+/// Album name -> number of photos, for showing before anything is created.
+pub fn preview(scan: &Scan) -> BTreeMap<&str, usize> {
+    let mut photos: BTreeMap<&str, HashSet<(String, u64)>> = BTreeMap::new();
+    for f in &scan.files {
+        if let Some(name) = scan.names.get(&f.folder) {
+            photos.entry(name).or_default().insert(f.look());
+        }
+    }
+    photos.into_iter().map(|(name, p)| (name, p.len())).collect()
 }
 
 fn text(p: &Path) -> String {
@@ -261,17 +314,31 @@ impl Keeper {
         if scan.complete {
             self.follow_renamed_folders(scan, disk, &by_name);
         }
-        for (folder, album) in &mut self.state.albums {
-            let Some(wanted) = scan.names.get(folder) else { continue };
-            // Only rename albums that still have the name we gave them.
-            if *wanted != album.name && current.get(&album.id) == Some(&album.name) {
-                match immich.rename_album(&album.id, wanted) {
-                    Ok(()) => {
-                        self.store.log(&format!("renamed album \"{}\" to \"{wanted}\"", album.name));
-                        album.name = wanted.clone();
+        // An album shared with copies is named after the original only.
+        let mut original: BTreeMap<&str, &str> = BTreeMap::new(); // album id -> folder
+        for (folder, album) in &self.state.albums {
+            let o = original.entry(&album.id).or_insert(folder);
+            if rank(folder) < rank(o) {
+                *o = folder;
+            }
+        }
+        let renames: Vec<_> = original
+            .into_iter()
+            .filter_map(|(id, folder)| {
+                let (had, wanted) = (&self.state.albums[folder].name, scan.names.get(folder)?);
+                // Only rename albums that still have the name we gave them.
+                (wanted != had && current.get(id) == Some(had)).then(|| (id.to_string(), had.clone(), wanted.clone()))
+            })
+            .collect();
+        for (id, had, wanted) in renames {
+            match immich.rename_album(&id, &wanted) {
+                Ok(()) => {
+                    self.store.log(&format!("renamed album \"{had}\" to \"{wanted}\""));
+                    for a in self.state.albums.values_mut().filter(|a| a.id == id && a.name == had) {
+                        a.name = wanted.clone();
                     }
-                    Err(e) => self.store.warn(&format!("cannot rename album \"{}\": {e:#}", album.name)),
                 }
+                Err(e) => self.store.warn(&format!("cannot rename album \"{had}\": {e:#}")),
             }
         }
 
@@ -326,7 +393,7 @@ impl Keeper {
             self.take_out_moved(immich, unread, disk, in_root, &current)?;
         }
 
-        let total: usize = disk.values().map(|s| s.len()).sum();
+        let total = disk.values().flatten().collect::<HashSet<_>>().len();
         let waiting = unique.iter().filter(|s| !assets.contains_key(*s)).count();
         let mut summary = format!("{total} photos in {} folders, {waiting} not uploaded to Immich yet", disk.len());
         if deleted_albums > 0 {
@@ -393,7 +460,7 @@ impl Keeper {
             if left.is_empty() {
                 continue;
             }
-            // Two watched folders can share an album by name.
+            // Copies of a folder share its album.
             let shared: HashSet<&str> = self
                 .state
                 .albums

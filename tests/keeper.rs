@@ -183,3 +183,58 @@ fn damaged_state_reuses_albums() {
     b.pass();
     b.is(&[("A", 1)]);
 }
+
+#[test]
+fn copies_of_a_folder_share_its_album() {
+    let mut b = Bench::new();
+    let six = ["11", "222", "3333", "44444", "555555", "6666666"];
+    for (i, c) in six.iter().enumerate() {
+        for dir in ["Oslo", "Bilder/Oslo", "Bilder/USB/Oslo"] {
+            b.photo(&format!("{dir}/{i}.jpg"), c, true);
+        }
+        // Same folder and file names, but other photos.
+        b.photo(&format!("Bilder/Annat/Oslo/{i}.jpg"), &format!("annat {c}"), true);
+        b.photo(&format!("Bilder/USB/Rom/{i}.jpg"), &format!("rom {c}"), true);
+        b.photo(&format!("USB/Rom/{i}.jpg"), &format!("rom {c}"), true);
+    }
+    b.pass();
+    b.is(&[("Bilder / Annat / Oslo", 6), ("Oslo", 6), ("USB / Rom", 6)]);
+
+    // Deleting from one side, and adding to one side, neither splits nor empties the album.
+    fs::remove_file(b.at("Oslo/0.jpg")).unwrap();
+    b.photo("Bilder/Oslo/ny.jpg", "ny bild", true);
+    b.pass();
+    b.is(&[("Bilder / Annat / Oslo", 6), ("Oslo", 7), ("USB / Rom", 6)]);
+
+    // The original decides the name; renaming or removing copies changes nothing.
+    b.mv("Oslo", "Åbo");
+    b.pass();
+    b.is(&[("Bilder / Annat / Oslo", 6), ("USB / Rom", 6), ("Åbo", 7)]);
+    b.mv("USB/Rom", "Rom");
+    b.pass();
+    b.is(&[("Bilder / Annat / Oslo", 6), ("Rom", 6), ("Åbo", 7)]);
+    fs::remove_dir_all(b.at("Bilder/USB")).unwrap();
+    let writes = b.writes();
+    b.pass();
+    b.restart();
+    b.pass();
+    b.is(&[("Bilder / Annat / Oslo", 6), ("Rom", 6), ("Åbo", 7)]);
+    assert_eq!(b.writes(), writes);
+}
+
+#[test]
+fn renamed_backup_folder_leaves_the_albums_alone() {
+    let mut b = Bench::new();
+    for (i, c) in ["11", "222", "3333"].iter().enumerate() {
+        b.photo(&format!("Oslo/{i}.jpg"), c, true);
+        b.photo(&format!("Bilder/Oslo/{i}.jpg"), c, true);
+    }
+    b.pass();
+    b.mv("Bilder", "Arkiv");
+    b.pass();
+    b.pass();
+    b.is(&[("Oslo", 3)]);
+    fs::remove_dir_all(b.at("Oslo")).unwrap(); // only the copy is left
+    b.pass();
+    b.is(&[("Oslo", 3)]);
+}

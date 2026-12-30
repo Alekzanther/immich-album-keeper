@@ -8,6 +8,7 @@ It works next to [Immich Folder Watch](https://github.com/VoltKraft/immich-folde
 | --- | --- |
 | `Scans\1975\Christmas\a.jpg` | 1975 / Christmas |
 | `Scans\1976\Christmas\b.jpg` | 1976 / Christmas |
+| `Scans\Backup\1975\Christmas\a.jpg` (a copy) | 1975 / Christmas |
 | `Scans\c.jpg` | none |
 
 Neither project is part of Immich.
@@ -19,6 +20,7 @@ Every five minutes it compares the folders with Immich. Photos are recognised by
 - **New photo:** added to its folder's album once Folder Watch has uploaded it.
 - **Photo moved to another folder:** moved to the other album.
 - **Folder renamed or moved:** its album is renamed.
+- **Copy of a folder:** shares the original's album instead of getting one of its own. A copy has the same folder name and mostly the same files; the one nearest the top is the original.
 - **Photo or folder deleted on disk:** nothing changes in Immich.
 - **Your changes in Immich win:** an album you rename keeps your name, a photo you take out of an album stays out, and an album you delete is not made again.
 

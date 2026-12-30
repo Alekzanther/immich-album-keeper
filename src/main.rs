@@ -81,8 +81,12 @@ fn preview(o: &Options) -> Result<()> {
     }
     let in_albums: usize = albums.values().sum();
     println!("\n{in_albums} photos in {} albums.", albums.len());
-    if scan.files.len() > in_albums {
-        println!("{} photos are directly in the main folder and get no album.", scan.files.len() - in_albums);
+    if scan.copies > 0 {
+        println!("{} folders are copies of another one and share its album.", scan.copies);
+    }
+    let loose = scan.without_album();
+    if loose > 0 {
+        println!("{loose} photos are directly in the main folder and get no album.");
     }
     let (missing, can_delete) = keeper::check_key(&cfg)?;
     if !missing.is_empty() {
