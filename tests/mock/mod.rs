@@ -10,6 +10,8 @@ pub struct Data {
     pub next: usize,
     pub refuse: Vec<&'static str>,
     pub writes: usize,
+    /// Asset id -> what was set on it.
+    pub photos: BTreeMap<String, Value>,
 }
 
 pub struct Mock {
@@ -32,6 +34,21 @@ fn handle(d: &mut Data, method: &str, url: &str, body: Value) -> (u16, Value) {
             (200, json!({}))
         }
         ("GET", ["api-keys", "me"]) => (200, json!({ "permissions": ["all"] })),
+        ("GET", ["assets", id]) => {
+            let set = d.photos.get(*id).cloned().unwrap_or(json!({ "dateTimeOriginal": "2013-04-07T14:00:00.000+00:00" }));
+            let date = set["dateTimeOriginal"].as_str().map(|s| format!("{}Z", &s[..23]));
+            (200, json!({ "localDateTime": date.clone().unwrap_or("2026-01-01T00:00:00.000Z".into()), "exifInfo": {
+                "dateTimeOriginal": date, "latitude": set["latitude"], "longitude": set["longitude"],
+                "description": set["description"].as_str().unwrap_or("") } }))
+        }
+        ("PUT", ["assets", id]) => {
+            d.writes += 1;
+            let p = d.photos.entry(id.to_string()).or_insert(json!({ "dateTimeOriginal": "2013-04-07T14:00:00.000+00:00" }));
+            for (k, v) in body.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            (200, json!({}))
+        }
         ("GET", ["albums"]) => (200, json!(d.albums.iter().map(|(id, (n, _))| json!({ "id": id, "albumName": n })).collect::<Vec<_>>())),
         ("POST", ["albums"]) => {
             d.next += 1;

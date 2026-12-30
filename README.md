@@ -24,7 +24,9 @@ Every five minutes it compares the folders with Immich. Photos are recognised by
 - **Photo or folder deleted on disk:** nothing changes in Immich.
 - **Your changes in Immich win:** an album you rename keeps your name, a photo you take out of an album stays out, and an album you delete is not made again.
 
-It never uploads, changes or deletes a photo, and it never deletes an album. If you move everything out of a folder into one that already has an album, the old album is left empty for you to delete.
+Hidden folders, such as Picasa's `.picasaoriginals`, get no album.
+
+It never uploads or deletes a photo, never changes your files, and never deletes an album. If you move everything out of a folder into one that already has an album, the old album is left empty for you to delete.
 
 ## Install
 
@@ -35,6 +37,29 @@ It never uploads, changes or deletes a photo, and it never deletes an album. If 
 The program is not code-signed, so Windows SmartScreen may warn about it.
 
 Server address, API key and folders are read from Folder Watch's `config.yaml` on every pass, so you only change them there.
+
+## Dates, places and descriptions (optional)
+
+Scanned photos carry the day they were scanned, or an impossible date. Put a file called `photo-details.json` next to the program before you run it, and it is installed too:
+
+```json
+{
+  "Christmas 1975": {
+    "date": "1975-12-24",
+    "keep": ["1975-12-01", "1976-01-31"],
+    "place": [59.91, 10.75],
+    "zone": "Europe/Oslo",
+    "description": "Christmas 1975 (approximate date)"
+  }
+}
+```
+
+- The name is the album name, or just the folder's own name. Every field is optional.
+- `date` replaces dates outside the `keep` period. Photos in a folder get times one minute apart from noon, in file name order.
+- `place` (latitude, longitude) needs the time `zone` there, so that the time of day stays as it is.
+- `place` and `description` are only filled in where they are missing.
+- The change is made in Immich, not in your files. Each photo is handled once, so what you change afterwards stays. `state.json` keeps the date it had before.
+- The API key also needs `asset.read` and `asset.update`.
 
 ## Commands
 

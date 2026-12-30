@@ -21,6 +21,24 @@ pub struct State {
     /// Folder path -> checksums we have put in its album. Never added a second time,
     /// so a photo taken out of an album in Immich stays out.
     pub placed: BTreeMap<String, BTreeSet<String>>,
+    /// Checksum -> the date, place and description we filled in.
+    pub given: BTreeMap<String, Given>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Given {
+    /// Which version of the folder's entry in photo-details.json was used.
+    pub entry: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// The date Immich showed before we changed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<(f64, f64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -57,6 +75,18 @@ impl Store {
             let _ = fs::rename(&path, self.dir.join("state.damaged.json"));
             State::default()
         })
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// Saves while the file list is lent out in `files`.
+    pub fn save_with_files(&self, state: &mut State, files: &State) -> Result<()> {
+        state.files = files.files.clone();
+        let result = self.save(state);
+        state.files.clear();
+        result
     }
 
     /// Written to a temporary file first, so a power cut cannot leave half a file.

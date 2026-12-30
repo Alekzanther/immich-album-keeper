@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use immich_album_keeper::{config, keeper::{self, Keeper, Stop}, store::Store};
+use immich_album_keeper::{config, details, keeper::{self, Keeper, Stop}, store::Store};
 use std::{io::{Write, stdin, stdout}, path::PathBuf, time::Duration};
 
 #[cfg(windows)]
@@ -18,7 +18,9 @@ Options:
   --config FILE       Immich Folder Watch's config.yaml (default: the current user's)
   --data DIR          where to keep state and log (for run; default: data next to the program)
   --interval-secs N   seconds between passes (default 300)
-  --yes               do not ask";
+  --yes               do not ask
+
+A photo-details.json next to the program is installed too; see the README.";
 
 #[derive(Clone)]
 struct Options {
@@ -71,6 +73,11 @@ fn ask(question: &str) -> bool {
     line.trim().to_lowercase().starts_with(['y', 'j'])
 }
 
+/// A photo-details.json next to the program is installed with it.
+fn new_details() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name(details::FILE))
+}
+
 fn preview(o: &Options) -> Result<()> {
     let cfg = config::load(&o.config)?;
     let scan = keeper::scan(&cfg.sources, None)?;
@@ -88,7 +95,15 @@ fn preview(o: &Options) -> Result<()> {
     if loose > 0 {
         println!("{loose} photos are directly in the main folder and get no album.");
     }
-    let (missing, can_delete) = keeper::check_key(&cfg)?;
+    let details = details::load(&new_details()?)?;
+    if let Some(d) = &details {
+        println!("\n{} has dates, places or descriptions for {} folders.", details::FILE, d.len());
+        let known = |name: &str| scan.names.iter().any(|(f, n)| n == name || std::path::Path::new(f).ends_with(name));
+        for name in d.keys().filter(|n| !known(n)) {
+            println!("  No folder is called \"{name}\".");
+        }
+    }
+    let (missing, can_delete) = keeper::check_key(&cfg, details.is_some())?;
     if !missing.is_empty() {
         println!("\nThe API key in Folder Watch lacks: {}. Add them in Immich.", missing.join(", "));
     }

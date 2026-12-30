@@ -72,6 +72,7 @@ fn folders_become_albums_and_a_second_pass_changes_nothing() {
     b.photo("1976/Jul/a.jpg", "3", true);
     b.photo("1976/Jul/samma.jpg", "1", true);
     b.photo("1976/Jul/anteckning.txt", "x", true);
+    b.photo("1976/Jul/.picasaoriginals/a.jpg", "original", true);
     b.photo("Åre på påsk/a.jpg", "4", true);
     b.pass();
     b.is(&[("1975 / Jul", 1), ("1976 / Jul", 2), ("Åre på påsk", 1)]);
@@ -237,4 +238,52 @@ fn renamed_backup_folder_leaves_the_albums_alone() {
     fs::remove_dir_all(b.at("Oslo")).unwrap(); // only the copy is left
     b.pass();
     b.is(&[("Oslo", 3)]);
+}
+
+#[test]
+fn details_are_filled_in_once_and_only_where_needed() {
+    let mut b = Bench::new();
+    for (p, c) in [("Oslo/IMG_10.jpg", "ten"), ("Oslo/IMG_9.jpg", "nine"), ("Oslo/IMG_11.jpg", "eleven"), ("Kopior/Oslo/IMG_9.jpg", "nine"), ("Rom/1.jpg", "rom")] {
+        b.photo(p, c, true);
+    }
+    let id = |c: &str| format!("asset-{}", Sha1::digest(c).iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let get = |b: &Bench, c: &str, k: &str| b.mock.data.lock().unwrap().photos.get(&id(c)).map(|p| p[k].clone()).unwrap_or_default();
+    let set = |b: &Bench, c: &str, v: serde_json::Value| { b.mock.data.lock().unwrap().photos.insert(id(c), v); };
+    let file = |b: &Bench, text: &str| fs::write(b.tmp.path().join("data/photo-details.json"), text).unwrap();
+    set(&b, "ten", serde_json::json!({ "dateTimeOriginal": "4501-01-01T00:00:00.000+00:00", "description": "Hans text" }));
+    set(&b, "eleven", serde_json::json!({ "dateTimeOriginal": "1974-08-01T10:00:00.000+00:00", "latitude": 1.0, "longitude": 2.0 }));
+    set(&b, "rom", serde_json::json!({ "description": "x" })); // not read by Immich yet: no date
+    file(&b, r#"{"Oslo": {"date": "1974-07-16", "keep": ["1974-06-01", "1974-08-31"], "place": [59.9, 10.7], "zone": "Europe/Oslo", "description": "Oslo-74"}, "Rom": {"place": [41.9, 12.5], "zone": "Europe/Rome"}}"#);
+    b.pass();
+    assert_eq!(get(&b, "nine", "dateTimeOriginal"), "1974-07-16T12:00:00.000+01:00");
+    assert_eq!(get(&b, "ten", "dateTimeOriginal"), "1974-07-16T12:01:00.000+01:00"); // file name order
+    assert_eq!(get(&b, "eleven", "dateTimeOriginal"), "1974-08-01T10:00:00.000+00:00"); // believable, kept
+    assert_eq!((get(&b, "nine", "latitude"), get(&b, "eleven", "latitude")), (59.9.into(), 1.0.into()));
+    assert_eq!((get(&b, "nine", "description"), get(&b, "ten", "description")), ("Oslo-74".into(), "Hans text".into()));
+    assert_eq!(get(&b, "rom", "latitude"), serde_json::Value::Null);
+    set(&b, "rom", serde_json::json!({ "dateTimeOriginal": "2013-04-07T14:00:00.000+00:00" }));
+    b.pass();
+    assert_eq!(get(&b, "rom", "latitude"), 41.9);
+    assert_eq!(get(&b, "rom", "dateTimeOriginal"), "2013-04-07T14:00:00.000+02:00"); // same time on the clock
+
+    let writes = b.writes();
+    b.restart();
+    b.pass();
+    assert_eq!(b.writes(), writes);
+
+    // He corrects one date himself; then the file is corrected. His stays, ours follow.
+    b.mock.data.lock().unwrap().photos.get_mut(&id("nine")).unwrap()["dateTimeOriginal"] = "1973-05-01T08:00:00.000+00:00".into();
+    file(&b, r#"{"Oslo": {"date": "1975-07-16", "keep": ["1975-06-01", "1975-08-31"], "place": [60.0, 11.0], "zone": "Europe/Oslo", "description": "Oslo-75"}}"#);
+    b.pass();
+    assert_eq!(get(&b, "nine", "dateTimeOriginal"), "1973-05-01T08:00:00.000+01:00"); // still 08:00
+    assert_eq!(get(&b, "ten", "dateTimeOriginal"), "1975-07-16T12:01:00.000+01:00");
+    assert_eq!((get(&b, "nine", "latitude"), get(&b, "eleven", "latitude")), (60.0.into(), 1.0.into()));
+    assert_eq!((get(&b, "nine", "description"), get(&b, "ten", "description")), ("Oslo-75".into(), "Hans text".into()));
+
+    // A mistake in the file is reported and does not stop the albums.
+    file(&b, r#"{"Oslo": {"date": "1975-7-16"}}"#);
+    b.photo("Bergen/1.jpg", "bergen", true);
+    let cfg = config::load(&b.keeper.config_path).unwrap();
+    assert!(b.keeper.pass(&cfg, &Stop::default()).is_err());
+    b.is(&[("Bergen", 1), ("Oslo", 3), ("Rom", 1)]);
 }

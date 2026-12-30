@@ -12,6 +12,25 @@ pub const PERMISSIONS: [&str; 6] = [
     "asset.upload", "album.read", "album.create", "album.update", "albumAsset.create", "albumAsset.delete",
 ];
 
+/// Also needed to fill in dates, places and descriptions.
+pub const DETAIL_PERMISSIONS: [&str; 2] = ["asset.read", "asset.update"];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Photo {
+    pub local_date_time: String,
+    pub exif_info: Option<Exif>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exif {
+    pub date_time_original: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub description: Option<String>,
+}
+
 pub struct Immich {
     agent: Agent,
     url: String,
@@ -92,6 +111,15 @@ impl Immich {
 
     pub fn key_permissions(&self) -> Result<Vec<String>> {
         Ok(self.send::<ApiKey>("GET", "/api-keys/me", None)?.permissions)
+    }
+
+    pub fn photo(&self, id: &str) -> Result<Photo> {
+        self.send("GET", &format!("/assets/{id}"), None)
+    }
+
+    pub fn update_photo(&self, id: &str, change: Value) -> Result<()> {
+        self.send::<Value>("PUT", &format!("/assets/{id}"), Some(change))?;
+        Ok(())
     }
 
     pub fn albums(&self) -> Result<Vec<Album>> {

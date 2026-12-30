@@ -37,6 +37,11 @@ function Run { & $exe @args; if ($LASTEXITCODE) { throw "exit code $LASTEXITCODE
 
 try {
     Photo '1975/Jul/a.jpg' '1'; Photo '1975/Jul/b.jpg' '2'; Photo '1976/c.jpg' '3'
+    New-Item -ItemType Directory "$pics/1976/Dold" | Out-Null
+    Photo '1976/Dold/x.jpg' 'dold'
+    (Get-Item "$pics/1976/Dold").Attributes = 'Directory, Hidden'
+    '{"1976": {"date": "1976-07-01", "keep": ["1976-01-01", "1976-12-31"], "place": [63.8, 20.3], "zone": "Europe/Stockholm", "description": "Sommaren på Åland"}}' |
+        Set-Content -Encoding utf8 (Join-Path (Split-Path $exe) 'photo-details.json')
     Run preview --config $config
     Run install --yes --interval-secs 2 --config $config
     Expect 'albums made by the service' '{"1975 / Jul":2,"1976":1}'
@@ -61,6 +66,10 @@ try {
 
     # A crash must not leave it dead: Windows restarts it after a minute.
     if (-not ((sc.exe qfailure ImmichAlbumKeeper) -match 'RESTART')) { throw 'no restart after failure' }
+    $sum = (Get-FileHash "$pics/Örebro 1976/c.jpg" -Algorithm SHA1).Hash.ToLower()
+    $photo = Invoke-RestMethod "$url/assets/asset-$sum"
+    if ($photo.exifInfo.description -ne 'Sommaren på Åland' -or $photo.exifInfo.latitude -ne 63.8) { throw "details not filled in: $($photo | ConvertTo-Json)" }
+    Write-Host "ok: photo details  $($photo | ConvertTo-Json -Compress)"
     Run status
     Run uninstall
     if (Get-Service ImmichAlbumKeeper -ErrorAction SilentlyContinue) { throw 'service still there' }

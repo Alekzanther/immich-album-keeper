@@ -115,6 +115,13 @@ pub fn install(o: &Options) -> Result<()> {
         copy_with_retry(&from, &to)?;
     }
 
+    // Read it first: a mistake in it should be seen here, not in the service's log.
+    let details = crate::new_details()?;
+    if immich_album_keeper::details::load(&details)?.is_some() && details.parent() != Some(&dir) {
+        fs::create_dir_all(dir.join("data"))?;
+        fs::copy(&details, dir.join("data").join(immich_album_keeper::details::FILE))?;
+    }
+
     let info = ServiceInfo {
         name: NAME.into(),
         display_name: DISPLAY_NAME.into(),

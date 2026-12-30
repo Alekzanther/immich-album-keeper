@@ -1,5 +1,5 @@
 //! One pass: look at the folders, look at Immich, make the albums match.
-use crate::{config::{self, Config, Source}, immich::Immich, store::{AlbumRow, FileRow, State, Store}};
+use crate::{config::{self, Config, Source}, details, immich::Immich, store::{AlbumRow, FileRow, State, Store}};
 use anyhow::{Context, Result, bail};
 use sha1::{Digest, Sha1};
 use std::{
@@ -34,7 +34,7 @@ impl Stop {
 
 pub struct Found {
     path: PathBuf,
-    folder: String,
+    pub folder: String,
     size: u64,
     mtime: u64,
     /// OneDrive "online only": reading it would mean downloading it.
@@ -44,7 +44,14 @@ pub struct Found {
 impl Found {
     /// Enough to recognise a copied file without reading it.
     fn look(&self) -> (String, u64) {
-        (self.path.file_name().unwrap_or_default().to_string_lossy().to_lowercase(), self.size)
+        (self.name().to_lowercase(), self.size)
+    }
+    pub fn name(&self) -> String {
+        self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+    /// Its key in the saved state.
+    pub fn key(&self) -> String {
+        text(&self.path)
     }
 }
 
@@ -71,7 +78,7 @@ pub fn scan(sources: &[Source], store: Option<&Store>) -> Result<Scan> {
     for source in sources {
         // A missing root is an unplugged disk, not a deleted collection.
         fs::read_dir(&source.root).with_context(|| format!("cannot open the photo folder {}", source.root.display()))?;
-        for entry in WalkDir::new(&source.root) {
+        for entry in WalkDir::new(&source.root).into_iter().filter_entry(|e| e.depth() == 0 || !is_hidden_folder(e)) {
             let listed = entry.map_err(anyhow::Error::from).and_then(|e| {
                 let keep = e.file_type().is_file() && wanted(e.path(), source);
                 Ok(if keep { Some((fs::symlink_metadata(e.path())?, e.into_path())) } else { None })
@@ -136,7 +143,7 @@ fn share_with_copies(scan: &mut Scan) {
 }
 
 /// Lowest is nearest the top.
-fn rank(folder: &str) -> (usize, &str) {
+pub fn rank(folder: &str) -> (usize, &str) {
     (Path::new(folder).components().count(), folder)
 }
 
@@ -153,6 +160,23 @@ pub fn preview(scan: &Scan) -> BTreeMap<&str, usize> {
 
 fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+/// Such as Picasa's ".picasaoriginals". Explorer does not show them, so nobody expects albums of them.
+fn is_hidden_folder(e: &walkdir::DirEntry) -> bool {
+    e.file_type().is_dir() && (e.file_name().to_string_lossy().starts_with('.') || has_hidden_attribute(e.path()))
+}
+
+#[cfg(windows)]
+fn has_hidden_attribute(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & HIDDEN != 0)
+}
+
+#[cfg(not(windows))]
+fn has_hidden_attribute(_: &Path) -> bool {
+    false
 }
 
 fn wanted(path: &Path, source: &Source) -> bool {
@@ -224,11 +248,20 @@ impl Keeper {
             // Another server: its albums have nothing to do with the ones we knew.
             self.state.albums.clear();
             self.state.placed.clear();
+            self.state.given.clear();
             self.state.server = cfg.url.clone();
         }
         let scan = scan(&cfg.sources, Some(&self.store))?;
         let result = self.read_new_files(&scan, stop).and_then(|unread| {
-            if stop.is_set() { Ok(()) } else { self.update_albums(&Immich::new(&cfg.url, &cfg.key), &scan, &unread) }
+            if stop.is_set() {
+                return Ok(());
+            }
+            let immich = Immich::new(&cfg.url, &cfg.key);
+            self.update_albums(&immich, &scan, &unread)?;
+            match details::load(&self.store.path(details::FILE))? {
+                Some(d) => details::apply(&immich, &scan, &mut self.state, &self.store, &d, stop),
+                None => Ok(()),
+            }
         });
         // Also after an error: albums created before it must be remembered.
         self.store.save(&self.state).context("cannot save state.json")?;
@@ -497,11 +530,13 @@ impl Keeper {
 }
 
 /// Checks the key before installing. Returns (missing, can it delete photos).
-pub fn check_key(cfg: &Config) -> Result<(Vec<&'static str>, bool)> {
+pub fn check_key(cfg: &Config, details: bool) -> Result<(Vec<&'static str>, bool)> {
     let has = Immich::new(&cfg.url, &cfg.key).key_permissions()?;
     if has.is_empty() {
         bail!("Immich reports no permissions for this API key");
     }
     let has = |p: &str| has.iter().any(|h| h == p || h == "all");
-    Ok((crate::immich::PERMISSIONS.into_iter().filter(|p| !has(p)).collect(), has("asset.delete")))
+    let extra = crate::immich::DETAIL_PERMISSIONS.into_iter().filter(|_| details);
+    let needed = crate::immich::PERMISSIONS.into_iter().chain(extra);
+    Ok((needed.filter(|p| !has(p)).collect(), has("asset.delete")))
 }

@@ -1,6 +1,6 @@
 [package]
 name = "immich-album-keeper"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Keeps Immich albums matching local photo folders, next to Immich Folder Watch"
 license = "MIT"
@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.11"
