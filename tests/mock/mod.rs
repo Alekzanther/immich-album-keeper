@@ -20,7 +20,7 @@ pub struct Mock {
 /// An asset's id is its checksum with "asset-" in front.
 fn handle(d: &mut Data, method: &str, url: &str, body: Value) -> (u16, Value) {
     let path = url.split('?').next().unwrap();
-    let parts: Vec<_> = path.trim_start_matches("/api").trim_matches('/').split('/').collect();
+    let parts: Vec<_> = path.strip_prefix("/api").unwrap_or(path).trim_matches('/').split('/').collect();
     if d.refuse.contains(&method) {
         return (403, json!({ "message": "Missing required permission" }));
     }
