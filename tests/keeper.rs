@@ -1,0 +1,185 @@
+mod mock;
+use immich_album_keeper::{config, keeper::{Keeper, Stop}, store::Store};
+use mock::Mock;
+use sha1::{Digest, Sha1};
+use std::{fs, path::PathBuf};
+use tempfile::TempDir;
+
+struct Bench {
+    tmp: TempDir,
+    mock: Mock,
+    keeper: Keeper,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = Mock::start("127.0.0.1:0");
+        fs::create_dir_all(tmp.path().join("bilder")).unwrap();
+        let yaml = format!(
+            "immich:\n  serverApiUrl: {}\n  apiKey: k\nwatch:\n  sources:\n  - path: '{}'\n    albumName: Allt\n    extensions:\n    - .jpg\n    syncMode: uploadAll\n",
+            mock.url, tmp.path().join("bilder").display()
+        );
+        fs::write(tmp.path().join("config.yaml"), yaml).unwrap();
+        let keeper = Self::keeper(&tmp);
+        Self { tmp, mock, keeper }
+    }
+    fn keeper(tmp: &TempDir) -> Keeper {
+        Keeper::new(tmp.path().join("config.yaml"), Store::open(&tmp.path().join("data"), false).unwrap())
+    }
+    fn at(&self, p: &str) -> PathBuf {
+        self.tmp.path().join("bilder").join(p)
+    }
+    /// Writes a photo; `uploaded` says whether Folder Watch has sent it.
+    fn photo(&self, path: &str, content: &str, uploaded: bool) {
+        fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
+        fs::write(self.at(path), content).unwrap();
+        if uploaded {
+            let sum: String = Sha1::digest(content).iter().map(|b| format!("{b:02x}")).collect();
+            self.mock.data.lock().unwrap().uploaded.insert(sum);
+        }
+    }
+    fn mv(&self, from: &str, to: &str) {
+        fs::create_dir_all(self.at(to).parent().unwrap()).unwrap();
+        fs::rename(self.at(from), self.at(to)).unwrap();
+    }
+    fn pass(&mut self) {
+        let cfg = config::load(&self.keeper.config_path).unwrap();
+        self.keeper.pass(&cfg, &Stop::default()).unwrap();
+    }
+    fn albums(&self) -> Vec<(String, usize)> {
+        let mut a: Vec<_> = self.mock.data.lock().unwrap().albums.values().map(|(n, s)| (n.clone(), s.len())).collect();
+        a.sort();
+        a
+    }
+    fn is(&self, expected: &[(&str, usize)]) {
+        assert_eq!(self.albums(), expected.iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>());
+    }
+    fn writes(&self) -> usize {
+        self.mock.data.lock().unwrap().writes
+    }
+    fn restart(&mut self) {
+        self.keeper = Self::keeper(&self.tmp);
+    }
+}
+
+#[test]
+fn folders_become_albums_and_a_second_pass_changes_nothing() {
+    let mut b = Bench::new();
+    b.photo("lös.jpg", "0", true);
+    b.photo("1975/Jul/a.JPG", "1", true);
+    b.photo("1975/Jul/b.jpg", "2", false);
+    b.photo("1976/Jul/a.jpg", "3", true);
+    b.photo("1976/Jul/samma.jpg", "1", true);
+    b.photo("1976/Jul/anteckning.txt", "x", true);
+    b.photo("Åre på påsk/a.jpg", "4", true);
+    b.pass();
+    b.is(&[("1975 / Jul", 1), ("1976 / Jul", 2), ("Åre på påsk", 1)]);
+    let writes = b.writes();
+    b.restart();
+    b.pass();
+    assert_eq!(b.writes(), writes);
+    b.photo("1975/Jul/b.jpg", "2", true);
+    b.pass();
+    b.is(&[("1975 / Jul", 2), ("1976 / Jul", 2), ("Åre på påsk", 1)]);
+}
+
+#[test]
+fn moved_photo_changes_album() {
+    let mut b = Bench::new();
+    for (p, c) in [("A/1.jpg", "1"), ("A/2.jpg", "2"), ("A/3.jpg", "3"), ("B/4.jpg", "4")] {
+        b.photo(p, c, true);
+    }
+    b.pass();
+    b.mv("A/1.jpg", "B/1.jpg");
+    b.mv("A/2.jpg", "2.jpg"); // to the main folder
+    b.pass();
+    b.is(&[("A", 1), ("B", 2)]);
+}
+
+#[test]
+fn renamed_folder_keeps_its_album() {
+    let mut b = Bench::new();
+    for i in 0..5 {
+        b.photo(&format!("1975/Jul/{i}.jpg"), &i.to_string(), true);
+    }
+    b.pass();
+    let id = b.mock.data.lock().unwrap().albums.keys().next().unwrap().clone();
+    b.mv("1975", "1975 Örebro");
+    b.photo("1975 Örebro/Jul/ny.jpg", "ny", true);
+    b.pass();
+    b.is(&[("1975 Örebro / Jul", 6)]);
+    assert!(b.mock.data.lock().unwrap().albums.contains_key(&id));
+}
+
+#[test]
+fn choices_made_in_immich_are_respected() {
+    let mut b = Bench::new();
+    for (p, c) in [("A/1.jpg", "1"), ("A/2.jpg", "2"), ("B/3.jpg", "3"), ("C/4.jpg", "4")] {
+        b.photo(p, c, true);
+    }
+    b.pass();
+    {
+        let mut d = b.mock.data.lock().unwrap();
+        let id = |d: &mock::Data, n: &str| d.albums.iter().find(|(_, a)| a.0 == n).unwrap().0.clone();
+        let (a, bb, c) = (id(&d, "A"), id(&d, "B"), id(&d, "C"));
+        d.albums.get_mut(&a).unwrap().1.pop_first(); // photo taken out
+        d.albums.get_mut(&bb).unwrap().0 = "Mitt namn".into(); // album renamed
+        d.albums.remove(&c); // album deleted
+    }
+    b.photo("B/5.jpg", "5", true);
+    b.photo("C/6.jpg", "6", true);
+    b.restart();
+    b.pass();
+    b.is(&[("A", 1), ("Mitt namn", 2)]);
+    b.mv("B", "B2"); // a renamed folder must not undo his name either
+    b.pass();
+    b.is(&[("A", 1), ("Mitt namn", 2)]);
+}
+
+#[test]
+fn deleted_files_and_missing_disk_change_nothing_in_immich() {
+    let mut b = Bench::new();
+    for (p, c) in [("A/1.jpg", "1"), ("A/2.jpg", "2"), ("B/3.jpg", "3")] {
+        b.photo(p, c, true);
+    }
+    b.pass();
+    let writes = b.writes();
+    fs::remove_file(b.at("A/1.jpg")).unwrap();
+    fs::remove_dir_all(b.at("B")).unwrap();
+    b.pass();
+    fs::rename(b.at(""), b.tmp.path().join("bort")).unwrap();
+    let cfg = config::load(&b.keeper.config_path).unwrap();
+    assert!(b.keeper.pass(&cfg, &Stop::default()).is_err());
+    fs::rename(b.tmp.path().join("bort"), b.at("")).unwrap();
+    b.pass();
+    b.is(&[("A", 2), ("B", 1)]);
+    assert_eq!(b.writes(), writes);
+}
+
+#[test]
+fn upload_only_key_still_adds_and_catches_up_later() {
+    let mut b = Bench::new();
+    for (p, c) in [("A/1.jpg", "1"), ("A/2.jpg", "2"), ("B/3.jpg", "3")] {
+        b.photo(p, c, true);
+    }
+    b.pass();
+    b.mock.data.lock().unwrap().refuse = vec!["DELETE", "PATCH"];
+    b.mv("A/1.jpg", "B/1.jpg");
+    b.pass();
+    b.is(&[("A", 2), ("B", 2)]);
+    b.mock.data.lock().unwrap().refuse.clear();
+    b.pass();
+    b.is(&[("A", 1), ("B", 2)]);
+}
+
+#[test]
+fn damaged_state_reuses_albums() {
+    let mut b = Bench::new();
+    b.photo("A/1.jpg", "1", true);
+    b.pass();
+    fs::write(b.tmp.path().join("data/state.json"), "{half").unwrap();
+    b.restart();
+    b.pass();
+    b.is(&[("A", 1)]);
+}

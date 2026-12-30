@@ -1,0 +1,60 @@
+# Immich Album Keeper
+
+A small Windows service that gives every photo folder its own [Immich](https://immich.app) album and keeps the albums matching the folders.
+
+It works next to [Immich Folder Watch](https://github.com/VoltKraft/immich-folder-watch), which uploads the photos. In its upload-only modes, Folder Watch puts everything from one watched folder in a single album (or none). Album Keeper sorts the uploaded photos into albums:
+
+| On disk | Album in Immich |
+| --- | --- |
+| `Scans\1975\Christmas\a.jpg` | 1975 / Christmas |
+| `Scans\1976\Christmas\b.jpg` | 1976 / Christmas |
+| `Scans\c.jpg` | none |
+
+Neither project is part of Immich.
+
+## What it does
+
+Every five minutes it compares the folders with Immich. Photos are recognised by checksum, so nothing is uploaded twice.
+
+- **New photo:** added to its folder's album once Folder Watch has uploaded it.
+- **Photo moved to another folder:** moved to the other album.
+- **Folder renamed or moved:** its album is renamed.
+- **Photo or folder deleted on disk:** nothing changes in Immich.
+- **Your changes in Immich win:** an album you rename keeps your name, a photo you take out of an album stays out, and an album you delete is not made again.
+
+It never uploads, changes or deletes a photo, and it never deletes an album. If you move everything out of a folder into one that already has an album, the old album is left empty for you to delete.
+
+## Install
+
+1. Set up Immich Folder Watch with the mode **Upload everything in the folder** or **Upload new files only**, with **Include subdirectories** on. Leave the album name empty, unless you also want one album with everything. Two-way sync is refused, because it manages albums itself.
+2. The API key in Folder Watch needs `asset.upload`, `album.read`, `album.create`, `album.update`, `albumAsset.create` and `albumAsset.delete` (this one takes a photo out of an album; it does not delete the photo).
+3. Download `immich-album-keeper.exe` from [Releases](https://github.com/Alekzanther/immich-album-keeper/releases) and run it. It lists the albums it would make and asks before it installs.
+
+The program is not code-signed, so Windows SmartScreen may warn about it.
+
+Server address, API key and folders are read from Folder Watch's `config.yaml` on every pass, so you only change them there.
+
+## Commands
+
+```
+immich-album-keeper             show the albums, then install the service
+immich-album-keeper preview     only show the albums
+immich-album-keeper status      show whether the service runs, and its latest log lines
+immich-album-keeper uninstall   remove the service (albums and photos stay)
+immich-album-keeper run         run in this window instead of as a service
+```
+
+To upgrade, run the new exe. Program, state and log are in `C:\Program Files\Immich Album Keeper`.
+
+## Good to know
+
+- The service runs as LocalSystem, so it can't see mapped network drives.
+- OneDrive files that are only in the cloud are skipped and logged. Choose *Always keep on this device* for the photo folder.
+- The first pass reads every photo once to compute checksums. After that, only new and changed files are read.
+- Tested with Immich 3.4.2 and Folder Watch 3.0.4's config format.
+
+## Development
+
+`cargo test` runs the album logic against a mock Immich. `tests/service.ps1` installs and exercises the real Windows service, and is meant for CI. `run` also works on Linux, given `--config`.
+
+MIT licensed.

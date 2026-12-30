@@ -1,0 +1,30 @@
+[package]
+name = "immich-album-keeper"
+version = "0.1.0"
+edition = "2024"
+description = "Keeps Immich albums matching local photo folders, next to Immich Folder Watch"
+license = "MIT"
+repository = "https://github.com/Alekzanther/immich-album-keeper"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.11"
+unicode-normalization = "0.1"
+ureq = "3"
+walkdir = "3"
+yaml-rust2 = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
+tiny_http = "0.12"
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"
