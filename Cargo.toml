@@ -1,6 +1,6 @@
 [package]
 name = "immich-album-keeper"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Keeps Immich albums matching local photo folders, next to Immich Folder Watch"
 license = "MIT"

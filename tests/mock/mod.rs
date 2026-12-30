@@ -10,6 +10,10 @@ pub struct Data {
     pub next: usize,
     pub refuse: Vec<&'static str>,
     pub writes: usize,
+    /// Requests for one photo.
+    pub gets: usize,
+    /// Asset ids that a search does not return.
+    pub unlisted: BTreeSet<String>,
     /// Asset id -> what was set on it.
     pub photos: BTreeMap<String, Value>,
 }
@@ -17,6 +21,14 @@ pub struct Data {
 pub struct Mock {
     pub url: String,
     pub data: Arc<Mutex<Data>>,
+}
+
+fn photo(d: &Data, id: &str) -> Value {
+    let set = d.photos.get(id).cloned().unwrap_or(json!({ "dateTimeOriginal": "2013-04-07T14:00:00.000+00:00" }));
+    let date = set["dateTimeOriginal"].as_str().map(|s| format!("{}Z", &s[..23]));
+    json!({ "id": id, "localDateTime": date.clone().unwrap_or("2026-01-01T00:00:00.000Z".into()), "exifInfo": {
+        "dateTimeOriginal": date, "latitude": set["latitude"], "longitude": set["longitude"],
+        "description": set["description"].as_str().unwrap_or("") } })
 }
 
 /// An asset's id is its checksum with "asset-" in front.
@@ -35,11 +47,16 @@ fn handle(d: &mut Data, method: &str, url: &str, body: Value) -> (u16, Value) {
         }
         ("GET", ["api-keys", "me"]) => (200, json!({ "permissions": ["all"] })),
         ("GET", ["assets", id]) => {
-            let set = d.photos.get(*id).cloned().unwrap_or(json!({ "dateTimeOriginal": "2013-04-07T14:00:00.000+00:00" }));
-            let date = set["dateTimeOriginal"].as_str().map(|s| format!("{}Z", &s[..23]));
-            (200, json!({ "localDateTime": date.clone().unwrap_or("2026-01-01T00:00:00.000Z".into()), "exifInfo": {
-                "dateTimeOriginal": date, "latitude": set["latitude"], "longitude": set["longitude"],
-                "description": set["description"].as_str().unwrap_or("") } }))
+            d.gets += 1;
+            (200, photo(d, id))
+        }
+        ("POST", ["search", "metadata"]) => {
+            // Small pages, so that tests need several.
+            let (page, size) = (body["page"].as_u64().unwrap() as usize, 20);
+            let all: Vec<_> = d.uploaded.iter().map(|s| format!("asset-{s}")).filter(|id| !d.unlisted.contains(id)).collect();
+            let items: Vec<_> = all.iter().skip((page - 1) * size).take(size).map(|id| photo(d, id)).collect();
+            let next = (all.len() > page * size).then(|| (page + 1).to_string());
+            (200, json!({ "assets": { "items": items, "nextPage": next } }))
         }
         ("PUT", ["assets", id]) => {
             d.writes += 1;

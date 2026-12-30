@@ -2,11 +2,16 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::{HashMap, HashSet}, time::Duration};
 use ureq::{Agent, Body, http::Response};
 
 /// Items per request.
 const BATCH: usize = 500;
+/// The most that a search returns at once.
+const PAGE: usize = 1000;
+/// Up to this many photos are asked for one by one. Firewalls such as CrowdSec take a quick run of
+/// GET requests to different addresses for a crawler (from 40) and block the whole household.
+pub const SINGLE: usize = 25;
 
 pub const PERMISSIONS: [&str; 6] = [
     "asset.upload", "album.read", "album.create", "album.update", "albumAsset.create", "albumAsset.delete",
@@ -18,6 +23,7 @@ pub const DETAIL_PERMISSIONS: [&str; 2] = ["asset.read", "asset.update"];
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Photo {
+    pub id: String,
     pub local_date_time: String,
     pub exif_info: Option<Exif>,
 }
@@ -62,6 +68,18 @@ struct BulkResult {
     id: String,
     success: bool,
     error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Search {
+    assets: Found,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Found {
+    items: Vec<Photo>,
+    next_page: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -113,8 +131,23 @@ impl Immich {
         Ok(self.send::<ApiKey>("GET", "/api-keys/me", None)?.permissions)
     }
 
-    pub fn photo(&self, id: &str) -> Result<Photo> {
-        self.send("GET", &format!("/assets/{id}"), None)
+    /// Details by asset id. Some can be missing: they come next time.
+    pub fn photos(&self, ids: &HashSet<&str>) -> Result<HashMap<String, Photo>> {
+        let mut out: HashMap<String, Photo> = HashMap::new();
+        if ids.len() > SINGLE {
+            let mut page = Some(1);
+            while let Some(n) = page {
+                let found: Search =
+                    self.send("POST", "/search/metadata", Some(json!({ "page": n, "size": PAGE, "withExif": true })))?;
+                out.extend(found.assets.items.into_iter().filter(|p| ids.contains(p.id.as_str())).map(|p| (p.id.clone(), p)));
+                page = found.assets.next_page.and_then(|p| p.parse().ok()).filter(|p| *p > n && out.len() < ids.len());
+            }
+        }
+        let missing: Vec<_> = ids.iter().filter(|id| !out.contains_key(**id)).take(SINGLE).collect();
+        for id in missing {
+            out.insert(id.to_string(), self.send("GET", &format!("/assets/{id}"), None)?);
+        }
+        Ok(out)
     }
 
     pub fn update_photo(&self, id: &str, change: Value) -> Result<()> {

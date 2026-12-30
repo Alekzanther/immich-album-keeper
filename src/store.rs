@@ -1,6 +1,7 @@
 //! What we remember between runs, plus the log file.
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, OpenOptions},
@@ -59,17 +60,20 @@ pub struct Store {
     dir: PathBuf,
     echo: bool,
     warned: Mutex<HashSet<String>>,
+    /// Checksum of state.json as it is on disk.
+    saved: Mutex<Option<Vec<u8>>>,
 }
 
 impl Store {
     pub fn open(dir: &Path, echo: bool) -> Result<Self> {
         fs::create_dir_all(dir)?;
-        Ok(Self { dir: dir.into(), echo, warned: Mutex::default() })
+        Ok(Self { dir: dir.into(), echo, warned: Mutex::default(), saved: Mutex::default() })
     }
 
     pub fn load(&self) -> State {
         let path = self.dir.join("state.json");
         let Ok(text) = fs::read(&path) else { return State::default() };
+        *self.saved.lock().unwrap() = Some(Sha1::digest(&text).to_vec());
         serde_json::from_slice(&text).unwrap_or_else(|e| {
             self.log(&format!("state.json is damaged ({e}); starting over, existing albums are reused by name"));
             let _ = fs::rename(&path, self.dir.join("state.damaged.json"));
@@ -89,14 +93,23 @@ impl Store {
         result
     }
 
-    /// Written to a temporary file first, so a power cut cannot leave half a file.
+    /// Only written if something changed. Written to a temporary file first, so a power cut cannot
+    /// leave half a file.
     pub fn save(&self, state: &State) -> Result<()> {
-        let tmp = self.dir.join("state.json.tmp");
+        let (path, tmp) = (self.dir.join("state.json"), self.dir.join("state.json.tmp"));
+        let text = serde_json::to_vec(state)?;
+        let sum = Some(Sha1::digest(&text).to_vec());
+        let mut saved = self.saved.lock().unwrap();
+        if *saved == sum && path.exists() {
+            return Ok(());
+        }
         let mut f = fs::File::create(&tmp)?;
-        f.write_all(&serde_json::to_vec(state)?)?;
+        f.write_all(&text)?;
         f.sync_all()?;
         drop(f);
-        Ok(fs::rename(tmp, self.dir.join("state.json"))?)
+        fs::rename(tmp, path)?;
+        *saved = sum;
+        Ok(())
     }
 
     pub fn log(&self, line: &str) {

@@ -287,3 +287,40 @@ fn details_are_filled_in_once_and_only_where_needed() {
     assert!(b.keeper.pass(&cfg, &Stop::default()).is_err());
     b.is(&[("Bergen", 1), ("Oslo", 3), ("Rom", 1)]);
 }
+
+#[test]
+fn many_photos_are_not_asked_for_one_by_one() {
+    let mut b = Bench::new();
+    for i in 0..130 {
+        b.photo(&format!("Oslo/{i}.jpg"), &format!("photo {i}"), true);
+    }
+    let hidden: Vec<_> = b.mock.data.lock().unwrap().uploaded.iter().take(30).map(|s| format!("asset-{s}")).collect();
+    b.mock.data.lock().unwrap().unlisted.extend(hidden);
+    fs::write(b.tmp.path().join("data/photo-details.json"), r#"{"Oslo": {"description": "Oslo"}}"#).unwrap();
+    let done = |b: &Bench| b.mock.data.lock().unwrap().photos.values().filter(|p| p["description"] == "Oslo").count();
+    b.pass();
+    assert_eq!((done(&b), b.mock.data.lock().unwrap().gets), (125, 25)); // 100 listed, 25 one by one
+    b.pass();
+    assert_eq!((done(&b), b.mock.data.lock().unwrap().gets), (130, 30));
+}
+
+#[test]
+fn state_is_only_written_when_something_changed() {
+    let mut b = Bench::new();
+    b.photo("A/1.jpg", "1", true);
+    b.pass();
+    let state = b.tmp.path().join("data/state.json");
+    let written = |s: &PathBuf| fs::metadata(s).unwrap().modified().unwrap();
+    let first = written(&state);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    b.pass();
+    b.restart();
+    b.pass();
+    assert_eq!(written(&state), first);
+    b.photo("A/2.jpg", "2", true);
+    b.pass();
+    assert!(written(&state) > first);
+    fs::remove_file(&state).unwrap();
+    b.pass();
+    assert!(state.exists());
+}

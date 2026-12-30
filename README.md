@@ -78,6 +78,7 @@ To upgrade, run the new exe. Program, state and log are in `C:\Program Files\Imm
 - The service runs as LocalSystem, so it can't see mapped network drives.
 - OneDrive files that are only in the cloud are skipped and logged. Choose *Always keep on this device* for the photo folder.
 - The first pass reads every photo once to compute checksums. After that, only new and changed files are read.
+- Behind CrowdSec or a similar firewall, use 0.2.1 or later: 0.2.0 asked for photo details one by one, which looks like a crawler and can get the household's address blocked.
 - Tested with Immich 3.4.2 and Folder Watch 3.0.4's config format.
 
 ## Development

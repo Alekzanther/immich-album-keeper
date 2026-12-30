@@ -1,13 +1,13 @@
 //! Optional: dates, places and descriptions for the photos of a folder, from photo-details.json.
 //! Meant for scans, which carry the day they were scanned. Only Immich is changed, not the files.
-use crate::{immich::Immich, keeper::{Scan, Stop, rank}, store::{Given, State, Store}};
+use crate::{immich::{Immich, Photo}, keeper::{Scan, Stop, rank}, store::{Given, State, Store}};
 use anyhow::{Context, Result, bail};
 use jiff::{civil::DateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
 use sha1::{Digest, Sha1};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::Path,
     time::{Duration, Instant},
@@ -154,15 +154,16 @@ fn fill_in(immich: &Immich, state: &mut State, holder: &State, store: &Store, al
     if assets.len() > 100 {
         store.log(&format!("checking dates and places of {} photos", assets.len()));
     }
+    let mut photos = immich.photos(&assets.values().map(String::as_str).collect::<HashSet<_>>())?;
     let (mut dates, mut places, mut texts, mut errors) = (0, 0, 0, 0);
     let mut last_save = Instant::now();
     for t in todo {
-        let Some(id) = assets.get(t.sha1) else { continue };
+        let Some(now) = assets.get(t.sha1).and_then(|id| photos.remove(id)) else { continue };
         if stop.is_set() {
             break;
         }
         let before = state.given.get(t.sha1).cloned().unwrap_or_default();
-        match one(immich, id, t, before) {
+        match one(immich, now, t, before) {
             Ok(None) => {} // Immich has not read this photo yet; next time.
             Ok(Some((given, changed))) => {
                 dates += usize::from(changed[0]);
@@ -190,8 +191,7 @@ fn fill_in(immich: &Immich, state: &mut State, holder: &State, store: &Store, al
     Ok(())
 }
 
-fn one(immich: &Immich, id: &str, t: &Target, before: Given) -> Result<Option<(Given, [bool; 3])>> {
-    let now = immich.photo(id)?;
+fn one(immich: &Immich, now: Photo, t: &Target, before: Given) -> Result<Option<(Given, [bool; 3])>> {
     let Some(exif) = now.exif_info.filter(|e| e.date_time_original.is_some()) else { return Ok(None) };
     let mut given = Given { entry: t.entry.clone(), ..before };
     let mut change = Map::new();
@@ -235,7 +235,7 @@ fn one(immich: &Immich, id: &str, t: &Target, before: Given) -> Result<Option<(G
     }
     let changed = [redated, change.contains_key("latitude"), change.contains_key("description")];
     if !change.is_empty() {
-        immich.update_photo(id, change.into())?;
+        immich.update_photo(&now.id, change.into())?;
     }
     Ok(Some((given, changed)))
 }
